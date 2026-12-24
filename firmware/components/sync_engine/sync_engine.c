@@ -3,7 +3,9 @@
 #include "notes_store.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -25,10 +27,15 @@ static void on_net_event(void *arg, esp_event_base_t base, int32_t id, void *dat
 
 static bool connect_scanned(const device_config_t *cfg, EventGroupHandle_t events, const atomic_bool *cancel)
 {
-    if (esp_wifi_scan_start(NULL, true) != ESP_OK) return false;
+    if (esp_wifi_scan_start(NULL, true) != ESP_OK) {
+        ESP_LOGE("sync", "esp_wifi_scan_start failed");
+        return false;
+    }
     wifi_ap_record_t ap, candidates[5];
     bool found[5] = {false};
+    unsigned scanned = 0, matched = 0;
     while (!*cancel && esp_wifi_scan_get_ap_record(&ap) == ESP_OK) {
+        scanned++;
         for (size_t i = 0; i < cfg->wifi_count; i++) {
             const wifi_network_t *network = &cfg->wifi[i];
             if (strcmp(network->ssid, (const char *)ap.ssid)) continue;
@@ -37,15 +44,19 @@ static bool connect_scanned(const device_config_t *cfg, EventGroupHandle_t event
             if ((network->password[0] ? secure : ap.authmode == WIFI_AUTH_OPEN) &&
                 (!found[i] || candidates[i].rssi < ap.rssi)) {
                 candidates[i] = ap;
+                if (!found[i]) matched++;
                 found[i] = true;
             }
         }
     }
     esp_wifi_clear_ap_list();
+    ESP_LOGI("sync", "Wi-Fi scan: aps=%u matched=%u", scanned, matched);
 
     for (size_t i = 0; i < cfg->wifi_count && !*cancel; i++) {
         if (!found[i]) continue;
         const wifi_network_t *network = &cfg->wifi[i];
+        ESP_LOGI("sync", "Wi-Fi connecting ch=%u rssi=%d auth=%d",
+                 (unsigned)candidates[i].primary, (int)candidates[i].rssi, (int)candidates[i].authmode);
         wifi_config_t sta = {0};
         memcpy(sta.sta.ssid, network->ssid, strlen(network->ssid));
         memcpy(sta.sta.password, network->password, strlen(network->password));
@@ -58,12 +69,19 @@ static bool connect_scanned(const device_config_t *cfg, EventGroupHandle_t event
         for (int attempt = 0; attempt < 30 && !*cancel; attempt++) {
             EventBits_t bits = xEventGroupWaitBits(events, CONNECTED | DISCONNECTED, pdTRUE, pdFALSE,
                                                    pdMS_TO_TICKS(500));
-            if (bits & CONNECTED) return true;
-            if (bits & DISCONNECTED) break;
+            if (bits & CONNECTED) {
+                ESP_LOGI("sync", "Wi-Fi connected");
+                return true;
+            }
+            if (bits & DISCONNECTED) {
+                ESP_LOGW("sync", "Wi-Fi disconnected");
+                break;
+            }
         }
         esp_wifi_disconnect();
         xEventGroupWaitBits(events, DISCONNECTED, pdTRUE, pdFALSE, pdMS_TO_TICKS(100));
     }
+    ESP_LOGW("sync", "Wi-Fi connect failed / no matching 2.4GHz AP");
     return false;
 }
 
@@ -104,15 +122,17 @@ static bool upload(const note_t *note, void *arg)
     esp_http_client_config_t config = {.url = url, .method = HTTP_METHOD_POST, .timeout_ms = 10000,
                                         .crt_bundle_attach = esp_crt_bundle_attach,
                                         .disable_auto_redirect = true};
+    ESP_LOGI("sync", "POST %s (%u B, free_heap=%u)", note->name, (unsigned)note->size,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     esp_http_client_handle_t http = esp_http_client_init(&config);
     int status = 0;
+    uint32_t sent = 0;
     bool durable = false;
     if (http && esp_http_client_set_header(http, "Authorization", auth) == ESP_OK &&
         esp_http_client_set_header(http, "X-Input-Type", "note") == ESP_OK &&
         esp_http_client_set_header(http, "Content-Type", "audio/wav") == ESP_OK &&
         esp_http_client_set_header(http, "X-Filename", note->name) == ESP_OK &&
         esp_http_client_open(http, note->size) == ESP_OK) {
-        uint32_t sent = 0;
         while (sent < note->size && !*ctx->cancel) {
             size_t n = fread(ctx->buffer, 1, 4096, file);
             if (!n || n > note->size - sent) break;
@@ -130,6 +150,8 @@ static bool upload(const note_t *note, void *arg)
             durable = (status == 200 || status == 202) && accepted(http, ctx->buffer);
         }
     }
+    ESP_LOGI("sync", "HTTP status=%d durable=%d sent=%u/%u", status, durable,
+             (unsigned)sent, (unsigned)note->size);
     if (http) esp_http_client_cleanup(http);
     fclose(file);
     bool permanent_reject = !durable && status >= 400 && status < 500 &&
@@ -159,15 +181,17 @@ bool sync_engine_run(const device_config_t *cfg, const atomic_bool *cancel)
     bool ok = false;
     if (started && connect_scanned(cfg, events, cancel)) {
         esp_sntp_config_t ntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        bool ntp_ok = false;
         if (esp_netif_sntp_init(&ntp) == ESP_OK) {
             for (int i = 0; i < 16 && !*cancel; i++) {
                 if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(500)) == ESP_OK) {
-                    capsule_clock_save();
+                    ntp_ok = capsule_clock_save();
                     break;
                 }
             }
             esp_netif_sntp_deinit();
         }
+        ESP_LOGI("sync", "SNTP %s", ntp_ok ? "ok" : "timeout");
         upload_ctx_t ctx = {.cfg = cfg, .cancel = cancel, .buffer = malloc(4096)};
         ok = ctx.buffer && notes_visit(RECORDINGS, upload, &ctx) && !ctx.failed;
         free(ctx.buffer);

@@ -28,8 +28,8 @@ const PAIRING_STEPS = [
   },
   {
     num: '2',
-    title: 'Нажмите 2× клик G0 на Capsule',
-    text: 'Загорится голубой LED — откроется 90-секундное BLE-окно для подключения телефона.',
+    title: 'Нажмите 2× клик WAKE на Capsule',
+    text: 'Загорится голубой LED — откроется BLE-окно на 90 с (продлевается во время передачи).',
   },
   {
     num: '3',
@@ -202,8 +202,8 @@ export function AndroidApkCard({
         <div className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-ink-secondary">
           <Bluetooth className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
           <span>
-            Нажмите <strong className="text-ink">2× клик G0</strong> на Capsule (голубой LED, 90 с)
-            → в приложении нажмите «Подключить Capsule». URL и токен прилетят сами.
+            Нажмите <strong className="text-ink">2× клик WAKE</strong> на Capsule (голубой LED, 90
+            с) → в приложении нажмите «Подключить Capsule». URL и токен прилетят сами.
           </span>
         </div>
       ) : (

@@ -217,7 +217,7 @@ export function DevicesView({
           <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
             Выпустите первый токен доступа выше и скопируйте{' '}
             <code className="font-mono">config.json</code> на карту памяти Capsule через режим
-            USB-флешки (<code className="font-mono">G0 ≥ 2 с</code>).
+            USB-флешки (<code className="font-mono">4× клик WAKE</code>).
           </p>
         </div>
       ) : (

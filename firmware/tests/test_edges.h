@@ -17,12 +17,15 @@ static void button_edges(void)
             buttons_step(&b, IDLE, false, false, 600) == NONE);
     }
     for (int delayed = 0; delayed <= 1; ++delayed) {
+        uint32_t rel = delayed ? 529 : 524;
         buttons_boot(&b, false, false, 0);
         buttons_step(&b, IDLE, true, false, 100);
         buttons_step(&b, IDLE, true, false, 130);
         CHECK_CASE(delayed ? "399 ms WAKE with 30 ms release debounce" : "399 ms WAKE",
             buttons_step(&b, IDLE, false, false, 499) == NONE &&
-            buttons_step(&b, IDLE, false, false, delayed ? 529 : 524) == START_HANDS_FREE);
+            buttons_step(&b, IDLE, false, false, rel) == NONE &&
+            buttons_step(&b, IDLE, false, false, rel + 349) == NONE &&
+            buttons_step(&b, IDLE, false, false, rel + 350) == START_HANDS_FREE);
     }
     buttons_boot(&b, false, false, 0);
     buttons_step(&b, HANDS_FREE, true, false, 100);
@@ -94,6 +97,35 @@ static void button_edges(void)
             buttons_step(&b, MSC, false, false, end+10) == NONE &&
             buttons_step(&b, MSC, false, false, end+35) == NONE);
     }
+    for (int taps = 2; taps <= 4; ++taps) {
+        buttons_boot(&b, false, false, 0);
+        uint32_t now = 100;
+        action_t last = NONE;
+        for (int i = 0; i < taps; ++i) {
+            buttons_step(&b, IDLE, true, false, now);
+            buttons_step(&b, IDLE, true, false, now + 25);
+            buttons_step(&b, IDLE, false, false, now + 70);
+            last = buttons_step(&b, IDLE, false, false, now + 95);
+            now += 150;
+        }
+        if (taps == 4) {
+            CHECK_CASE("4x WAKE enters MSC immediately", last == ENTER_MSC);
+        } else {
+            uint32_t wait_from = now - 150 + 95;
+            action_t want = taps == 2 ? START_BLE : SYNC_WIFI;
+            CHECK_CASE(taps == 2 ? "2x WAKE starts BLE" : "3x WAKE syncs Wi-Fi",
+                last == NONE &&
+                buttons_step(&b, IDLE, false, false, wait_from + 349) == NONE &&
+                buttons_step(&b, IDLE, false, false, wait_from + 350) == want);
+        }
+    }
+    buttons_boot(&b, false, false, 0);
+    buttons_step(&b, MSC, true, false, 100);
+    buttons_step(&b, MSC, true, false, 125);
+    CHECK_CASE("MSC exit via WAKE hold 2s",
+        buttons_step(&b, MSC, true, false, 2099) == NONE &&
+        buttons_step(&b, MSC, true, false, 2100) == EXIT_MSC &&
+        buttons_step(&b, MSC, true, false, 4100) == NONE);
 }
 
 static void wav_edges(void)

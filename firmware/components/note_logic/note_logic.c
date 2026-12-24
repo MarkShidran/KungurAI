@@ -34,15 +34,18 @@ action_t buttons_step(buttons_t *b, mode_t_note mode, bool wake, bool g0, uint32
     bool gr = update(&b->g0, g0, now);
     if (mode == PTT) {
         b->click = false;
+        b->wake_clicks = 0;
         return wr ? STOP_NOTE : NONE;
     }
     if (mode == HANDS_FREE) {
         b->click = false;
+        b->wake_clicks = 0;
         return wr && b->wake.changed - b->wake.down < WAKE_HOLD ? STOP_NOTE : NONE;
     }
 
     if (b->wake.stable && b->g0.stable) {
         b->click = false;
+        b->wake_clicks = 0;
         b->suppress = true;
         if (!b->combo) {
             b->combo = true;
@@ -52,6 +55,7 @@ action_t buttons_step(buttons_t *b, mode_t_note mode, bool wake, bool g0, uint32
     }
     b->combo = false;
     if (b->suppress) {
+        b->wake_clicks = 0;
         if (!b->wake.stable && !b->g0.stable) b->suppress = false;
         return NONE;
     }
@@ -60,22 +64,45 @@ action_t buttons_step(buttons_t *b, mode_t_note mode, bool wake, bool g0, uint32
         !b->g0.held && now - b->g0.down >= G0_HOLD) {
         b->g0.held = true;
         b->click = false;
+        b->wake_clicks = 0;
         return mode == IDLE ? ENTER_MSC : EXIT_MSC;
+    }
+    if (mode == MSC && b->wake.stable && wake && !g0 &&
+        !b->wake.held && now - b->wake.down >= G0_HOLD) {
+        b->wake.held = true;
+        b->click = false;
+        b->wake_clicks = 0;
+        return EXIT_MSC;
     }
     if (mode != IDLE) {
         b->click = false;
+        b->wake_clicks = 0;
         return NONE;
     }
     if (b->wake.stable && wake && !g0 && !b->wake.held && now - b->wake.down >= WAKE_HOLD) {
         b->wake.held = true;
         b->click = false;
+        b->wake_clicks = 0;
         return START_PTT;
     }
     if (wr && !b->wake.held && b->wake.changed - b->wake.down < WAKE_HOLD) {
         b->click = false;
-        return START_HANDS_FREE;
+        if (b->wake_clicks < 4) b->wake_clicks++;
+        b->wake_click_since = now;
+        if (b->wake_clicks == 4) {
+            b->wake_clicks = 0;
+            return ENTER_MSC;
+        }
+    }
+    if (b->wake_clicks && !wake && !b->wake.stable && now - b->wake_click_since >= DOUBLE_MS) {
+        uint8_t n = b->wake_clicks;
+        b->wake_clicks = 0;
+        if (n == 1) return START_HANDS_FREE;
+        if (n == 2) return START_BLE;
+        if (n == 3) return SYNC_WIFI;
     }
     if (gr && !b->g0.held && b->g0.changed - b->g0.down < G0_HOLD) {
+        b->wake_clicks = 0;
         if (b->click && b->g0.down - b->click_since <= DOUBLE_MS) {
             b->click = false;
             return START_BLE;

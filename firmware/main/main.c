@@ -8,6 +8,7 @@
 #include "usb_msc.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
+#include "hal/usb_serial_jtag_ll.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -67,6 +68,38 @@ static bool configured(void)
     return network_ready && cfg.wifi_count && cfg.server_url[0] && cfg.api_key[0];
 }
 
+static action_t poll_usb_cmd(void)
+{
+    if (!usb_serial_jtag_is_connected() || !usb_serial_jtag_ll_rxfifo_data_available())
+        return NONE;
+    uint8_t buf[16];
+    uint32_t n = usb_serial_jtag_ll_read_rxfifo(buf, sizeof(buf));
+    for (uint32_t i = 0; i < n; i++) {
+        if (buf[i] == 'M') return ENTER_MSC;
+        if (buf[i] == 'W') return SYNC_WIFI;
+        if (buf[i] == 'B') return START_BLE;
+        if (buf[i] == 'T') return START_HANDS_FREE;
+        if (buf[i] == 'S') {
+            ESP_LOGI("kungur", "Status: sd=%d cfg=%d rtc=%d pending=%u wifi=%u bat=%dmV heap=%u",
+                     sd_ok, configured(), rtc_ok, pending, (unsigned)cfg.wifi_count,
+                     capsule_battery_mv(),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+    }
+    return NONE;
+}
+
+static bool poll_usb_stop(void)
+{
+    if (!usb_serial_jtag_is_connected() || !usb_serial_jtag_ll_rxfifo_data_available())
+        return false;
+    uint8_t buf[16];
+    uint32_t n = usb_serial_jtag_ll_read_rxfifo(buf, sizeof(buf));
+    for (uint32_t i = 0; i < n; i++)
+        if (buf[i] == 'T') return true;
+    return false;
+}
+
 static void begin_job(mode_t_note job)
 {
     if (!sd_ok || (job == WIFI && pending && !configured())) {
@@ -89,13 +122,17 @@ static void begin_job(mode_t_note job)
 
 static void begin_recording(mode_t_note recording)
 {
+    ESP_LOGI("kungur", "begin_recording mode=%d sd=%d nvs=%d", recording, sd_ok, nvs_ready);
     if (!sd_ok || !nvs_ready) {
         error_signal();
         return;
     }
     capsule_led(recording == PTT ? LED_PTT : LED_HANDS_FREE, cfg.led_brightness);
     capsule_tone(recording == PTT ? TONE_PTT : TONE_HANDS_FREE, cfg.sound);
-    if (recording == PTT && !capsule_wake()) return;
+    if (recording == PTT && !capsule_wake()) {
+        ESP_LOGW("kungur", "PTT aborted: WAKE released during start tone");
+        return;
+    }
     if (recorder_start(cfg.max_note_minutes)) mode = recording;
     else error_signal();
 }
@@ -132,6 +169,7 @@ static void record_step(action_t action)
         sd_ok = notes_recover(RECORDINGS);
     }
     refresh_pending();
+    ESP_LOGI("kungur", "record_step result=%d pending=%u configured=%d", result, pending, configured());
     if (result == REC_FAILED || !sd_ok) error_signal();
     if (result != REC_SAVED || !sd_ok) return;
     capsule_tone(previous == PTT ? TONE_PTT_STOP : TONE_HANDS_FREE_STOP, cfg.sound);
@@ -275,6 +313,7 @@ void app_main(void)
         switch (mode) {
         case PTT:
         case HANDS_FREE:
+            if (mode == HANDS_FREE && action == NONE && poll_usb_stop()) action = STOP_NOTE;
             record_step(action);
             // The I2S read provides the loop cadence; a second delay can starve the DMA ring.
             continue;
@@ -294,6 +333,7 @@ void app_main(void)
                 low_battery = mv > 0 && mv < 3500;
                 last_battery = now;
             }
+            if (action == NONE) action = poll_usb_cmd();
             idle_step(action, now);
             break;
         }

@@ -2,6 +2,7 @@
 #include "capsule_bsp.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "tinyusb.h"
 #include "tusb.h"
@@ -15,14 +16,31 @@ static DMA_ATTR uint8_t sector[512];
 
 bool usb_msc_start(void)
 {
-    if (!usb_serial_jtag_is_connected() || !capsule_sd_unmount()) return false;
+    if (!usb_serial_jtag_is_connected()) {
+        ESP_LOGE("msc", "USB Serial/JTAG host not connected");
+        return false;
+    }
+    if (!capsule_sd_unmount()) {
+        ESP_LOGE("msc", "Failed to unmount SD filesystem");
+        return false;
+    }
     card = capsule_sd_raw_open();
-    if (!card) return false;
+    if (!card) {
+        ESP_LOGE("msc", "Failed to open raw SD card");
+        return false;
+    }
+    if (card->csd.sector_size != sizeof(sector)) {
+        ESP_LOGE("msc", "Unsupported SD sector size: %u", (unsigned)card->csd.sector_size);
+        capsule_sd_raw_close(card);
+        card = NULL;
+        return false;
+    }
 
     const tinyusb_config_t usb = {0};
     ejected = false;
-    if (card->csd.sector_size == sizeof(sector) && tinyusb_driver_install(&usb) == ESP_OK)
-        return true;
+    esp_err_t err = tinyusb_driver_install(&usb);
+    if (err == ESP_OK) return true;
+    ESP_LOGE("msc", "tinyusb_driver_install failed: %s", esp_err_to_name(err));
     capsule_sd_raw_close(card);
     card = NULL;
     return false;

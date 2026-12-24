@@ -209,8 +209,9 @@ export function CreateDeviceModal({
                   Конфигурация для microSD M5Stack Capsule
                 </h3>
                 <p className="text-xs text-ink-secondary">
-                  Скопируйте в <code className="font-mono">/config/config.json</code> на томе{' '}
-                  <code className="font-mono">KUNGUR_AI</code> (режим USB-флешки: <code className="font-mono">G0 ≥ 2 с</code>)
+                  Скопируйте в <code className="font-mono">/config/config.json</code> на диске{' '}
+                  <code className="font-mono">KUNGUR_AI</code> (режим USB-флешки:{' '}
+                  <code className="font-mono">4× клик WAKE</code>)
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

@@ -21,11 +21,13 @@ static void test_buttons(void)
     assert(buttons_step(&b, IDLE, true, false, 200) == NONE);
     assert(buttons_step(&b, IDLE, true, false, 225) == NONE);
     assert(buttons_step(&b, IDLE, false, false, 350) == NONE);
-    assert(buttons_step(&b, IDLE, false, false, 375) == START_HANDS_FREE);
-    assert(buttons_step(&b, HANDS_FREE, true, false, 500) == NONE);
-    assert(buttons_step(&b, HANDS_FREE, true, false, 525) == NONE);
-    assert(buttons_step(&b, HANDS_FREE, false, false, 580) == NONE);
-    assert(buttons_step(&b, HANDS_FREE, false, false, 605) == STOP_NOTE);
+    assert(buttons_step(&b, IDLE, false, false, 375) == NONE);
+    assert(buttons_step(&b, IDLE, false, false, 724) == NONE);
+    assert(buttons_step(&b, IDLE, false, false, 725) == START_HANDS_FREE);
+    assert(buttons_step(&b, HANDS_FREE, true, false, 800) == NONE);
+    assert(buttons_step(&b, HANDS_FREE, true, false, 825) == NONE);
+    assert(buttons_step(&b, HANDS_FREE, false, false, 880) == NONE);
+    assert(buttons_step(&b, HANDS_FREE, false, false, 905) == STOP_NOTE);
 
     buttons_boot(&b, false, false, 0);
     buttons_step(&b, IDLE, true, false, 100);

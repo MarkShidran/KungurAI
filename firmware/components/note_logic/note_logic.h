@@ -12,7 +12,8 @@ typedef struct {
 typedef struct {
     button_t wake, g0;
     bool combo, suppress, click;
-    uint32_t combo_since, click_since;
+    uint8_t wake_clicks;
+    uint32_t combo_since, click_since, wake_click_since;
 } buttons_t;
 
 action_t buttons_boot(buttons_t *b, bool wake, bool g0, uint32_t now);

@@ -187,7 +187,8 @@ public class MainActivityTest {
             assertEquals(View.GONE, root.findViewWithTag("background_ready").getVisibility());
             String allText = collectText(root);
             assertTrue(allText.contains("90 секунд в фоне"));
-            assertTrue(allText.contains("G0"));
+            assertTrue(allText.contains("WAKE"));
+            assertFalse(allText.contains("G0"));
             assertFalse("No Pocket screen copy in Capsule app", allText.contains("Pocket"));
             assertTrue(allText.contains("Готовность автоприёма"));
             assertTextNotClipped(root);

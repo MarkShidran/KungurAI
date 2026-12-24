@@ -457,7 +457,7 @@ public class MainActivity extends Activity {
             refresh();
             Store.log(this, "Автоприём с Capsule: " + (checked ? "включён" : "выключен"));
         });
-        text(automatic, "После записи Capsule пробует Wi-Fi. Если остались файлы, двойной клик G0 открывает Bluetooth-окно на 90 секунд в фоне.", 14, muted, false);
+        text(automatic, "После записи Capsule пробует Wi-Fi. Если остались файлы, двойной клик WAKE открывает Bluetooth-окно на 90 секунд в фоне.", 14, muted, false);
         button(automatic, showingHelp ? "Скрыть справку" : "Подключение и настройки", false, v -> {
             showingHelp = !showingHelp;
             showTab(0, true);
@@ -466,7 +466,7 @@ public class MainActivity extends Activity {
             LinearLayout help = card(content);
             text(help, "Передача продлевает окно связи. Даже при отключённом автоприёме Android повторит отправку сохранённых файлов, когда появится интернет.", 14, muted, false);
             text(help, "Если Capsule не отвечает", 18, ink, true);
-            text(help, "После записи Capsule сам пробует Wi-Fi. Если связи нет, он повторяет попытки после пробуждения.\n\nРазреши Bluetooth и автоприём здесь. Для первого подключения или проверки сделай на Capsule двойной клик G0 — откроется Bluetooth-окно на 90 секунд.\n\nТелефон не может разбудить выключенный Capsule; он подключится в следующем окне связи.", 14, muted, false);
+            text(help, "После записи Capsule сам пробует Wi-Fi. Если связи нет, он повторяет попытки после пробуждения.\n\nРазреши Bluetooth и автоприём здесь. Для первого подключения или проверки сделай на Capsule двойной клик WAKE — откроется Bluetooth-окно на 90 секунд.\n\nТелефон не может разбудить выключенный Capsule; он подключится в следующем окне связи.", 14, muted, false);
             bind = button(help, Store.address(this) == null ? "Подключить Capsule" : "Обновить привязку", false, v -> associate());
             button(help, "Разрешения приложения", false, v -> openAppDetails());
             button(help, "Фоновая работа и батарея", false, v -> openBatterySettings());
@@ -700,9 +700,9 @@ public class MainActivity extends Activity {
                     : !paired ? "Подключи Capsule" : errors > 0 ? "Проверь записи"
                     : queued > 0 ? "Записи на телефоне" : "Связь с Capsule");
             subtitle.setText(active ? SyncService.status : !paired
-                    ? "Сделай на Capsule двойной клик G0 — откроется Bluetooth-окно на 90 секунд."
+                    ? "Сделай на Capsule двойной клик WAKE — откроется Bluetooth-окно на 90 секунд."
                     : "unavailable".equals(phase) || "error".equals(phase) || "done".equals(phase) ? SyncService.status
-                    : !DeviceLink.automatic(this) ? "Автоприём выключен. Для передачи сделай двойной клик G0 на Capsule."
+                    : !DeviceLink.automatic(this) ? "Автоприём выключен. Для передачи сделай двойной клик WAKE на Capsule."
                     : "Телефон заберёт записи, когда Capsule выйдет на связь.");
             primary.setText(!paired ? "Подключить Capsule" : !DeviceLink.permitted(this) ? "Разрешить Bluetooth"
                     : !DeviceLink.enabled(this) ? "Включить Bluetooth" : active ? "Синхронизация идёт…" : "Синхронизировать");
@@ -715,7 +715,7 @@ public class MainActivity extends Activity {
             deviceState.setText(active && !"cloud".equals(phase) ? ("receiving".equals(phase) ? "Принимаем записи" : "Подключаемся")
                     : paired ? (associated ? "Capsule привязан" : "Нужно обновить привязку") : "Не подключён");
             long last = Store.prefs(this).getLong("last_link_ok", 0);
-            deviceDetail.setText(!paired ? "Первое подключение: двойной клик G0 на Capsule, затем «Подключить Capsule»."
+            deviceDetail.setText(!paired ? "Первое подключение: двойной клик WAKE на Capsule, затем «Подключить Capsule»."
                     : active && !"cloud".equals(phase) ? SyncService.status
                     : (DeviceLink.automatic(this) ? "Автоприём включён." : "Подключение вручную.")
                     + (last > 0 ? "\nПоследний сеанс: " + RecordingHistory.date(last) : ""));
@@ -1127,7 +1127,7 @@ public class MainActivity extends Activity {
                 @Override public void onFailure(CharSequence error) {
                     binding = false;
                     Store.log(MainActivity.this, "Привязка не завершена: " + error);
-                    Toast.makeText(MainActivity.this, "На Capsule сделай двойной клик G0 и повтори привязку", Toast.LENGTH_LONG).show();
+                    Toast.makeText(MainActivity.this, "На Capsule сделай двойной клик WAKE и повтори привязку", Toast.LENGTH_LONG).show();
                     refresh();
                 }
             });

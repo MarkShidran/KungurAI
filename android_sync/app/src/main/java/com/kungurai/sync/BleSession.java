@@ -45,7 +45,7 @@ final class BleSession {
     private static final long POST_SCAN_SETTLE_MS = 150;
     private static final long CONNECT_MS = 15_000;
     private static final String WAKE = "KungurAI Capsule недоступен: устройство может спать или радио выключено. "
-            + "Разбудите его (двойной клик G0) и держите рядом — автосвязь появится сама";
+            + "Разбудите его (двойной клик WAKE) и держите рядом — автосвязь появится сама";
 
     private final Context ctx;
     private final Progress progress;
@@ -355,7 +355,7 @@ final class BleSession {
         if (device != null && authenticationError(status)) {
             if (device.getBondState() == BluetoothDevice.BOND_BONDED)
                 throw new IOException("KungurAI Capsule сопряжён, но не разрешил защищённый канал. "
-                        + "Откройте BLE-окно (двойной клик G0) и повторите подключение (BLE " + status + ")");
+                        + "Откройте BLE-окно (двойной клик WAKE) и повторите подключение (BLE " + status + ")");
             progress.on("Сопряжение: подтвердите запрос на телефоне");
             if (device.getBondState() == BluetoothDevice.BOND_NONE && !device.createBond())
                 throw new IOException("Android не начал сопряжение с KungurAI Capsule");
@@ -506,7 +506,7 @@ final class BleSession {
                             index, total, size > 0 ? transfer.received() * 100 / size : 100, rate / 1024));
                 }
                 if (time - lastRx >= 20_000)
-                    throw new IOException("Передача остановилась. Разбудите KungurAI Capsule, откройте BLE-окно (двойной клик G0) и держите рядом");
+                    throw new IOException("Передача остановилась. Разбудите KungurAI Capsule, откройте BLE-окно (двойной клик WAKE) и держите рядом");
             }
             io.check();
             file.getFD().sync();

@@ -40,7 +40,7 @@ const FLOW_STEPS = [
     num: '1',
     title: 'Голос на Capsule',
     icon: Mic,
-    desc: 'Зажал WAKE — быстрая заметка. Короткий клик — запись до 15 мин.',
+    desc: 'Удержал WAKE — быстрая заметка (PTT). 1× клик — запись до 15 мин.',
   },
   {
     num: '2',
@@ -65,38 +65,35 @@ const FLOW_STEPS = [
 const BUTTON_GESTURES = [
   {
     button: 'WAKE',
-    gesture: 'Зажать и держать (≥ 0.4 с)',
-    result: 'Быстрая заметка (Push-to-Talk). Отпускание сохраняет (≥ 1 с) и запускает Wi-Fi синк.',
+    gesture: 'Удержать (≥ 400 мс)',
+    result: 'Быстрая заметка (PTT). Отпускание сохраняет (≥ 1 с) и запускает Wi-Fi синк.',
   },
   {
     button: 'WAKE',
-    gesture: 'Короткий клик (в ожидании)',
-    result: 'Запись Hands-Free до 15 мин. Повторный клик WAKE останавливает и отправляет.',
+    gesture: '1× клик',
+    result: 'Средняя заметка (Hands-Free до 15 мин). Повторный клик WAKE останавливает и отправляет.',
   },
   {
     button: 'WAKE',
-    gesture: 'Короткий клик (из выкл.)',
-    result: 'Включить в режим ожидания (автовыключение через 45 с на батарее).',
+    gesture: '2× клик',
+    result: 'BLE-окно на 90 с (продлевается во время передачи, голубой LED) для Android KungurAI Sync.',
   },
   {
-    button: 'G0',
-    gesture: 'Короткий клик',
-    result: 'Принудительная синхронизация очереди по Wi-Fi прямо сейчас.',
+    button: 'WAKE',
+    gesture: '3× клик',
+    result: 'Ручной Wi-Fi синк очереди прямо сейчас (синий LED).',
   },
   {
-    button: 'G0',
-    gesture: 'Двойной клик (2×)',
-    result: 'Открыть 90-секундное BLE-окно для связи с телефоном (голубой LED).',
+    button: 'WAKE',
+    gesture: '4× клик',
+    result:
+      'USB-MSC — диск KUNGUR_AI для /config/config.json (фиолетовый LED). Выход после безопасного извлечения диска: удержать WAKE ≥ 2 с или нажать RST.',
   },
   {
-    button: 'G0',
-    gesture: 'Удержание (≥ 2 с)',
-    result: 'Режим USB-флешки (том KUNGUR_AI) или безопасный выход после извлечения тома.',
-  },
-  {
-    button: 'WAKE + G0',
-    gesture: 'Удержание (≥ 5 с)',
-    result: 'Только перезагрузка Capsule — microSD, записи и настройки не стираются.',
+    button: 'RST',
+    gesture: 'Нажатие',
+    result:
+      'Перезагрузка на USB или мгновенное выключение на батарее. microSD, записи и config.json не стираются.',
   },
 ] as const;
 
@@ -124,7 +121,7 @@ const LED_STATES = [
   {
     name: 'Голубой (cyan)',
     dotClass: 'bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.6)]',
-    desc: 'Открыто 90-секундное BLE-окно или идёт передача на Android.',
+    desc: 'Открыто BLE-окно на 90 с (продлевается во время передачи) для Android KungurAI Sync.',
   },
   {
     name: 'Фиолетовый',
@@ -467,9 +464,11 @@ export function SetupGuideView({
               <h3 className="text-sm font-semibold text-ink">Включите USB-флешку</h3>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
-              Подключите Capsule к ПК по USB-C и удерживайте{' '}
-              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">G0 ≥ 2 с</code>{' '}
-              — загорится фиолетовый LED и появится том{' '}
+              Подключите Capsule к ПК по USB-C и нажмите{' '}
+              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
+                4× клик WAKE
+              </code>{' '}
+              — загорится фиолетовый LED и появится диск{' '}
               <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">KUNGUR_AI</code>.
             </p>
           </div>
@@ -486,8 +485,12 @@ export function SetupGuideView({
               <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
                 /config/config.json
               </code>
-              , безопасно извлеките том в ОС и снова зажмите{' '}
-              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">G0 ≥ 2 с</code>.
+              , безопасно извлеките диск в ОС и выйдите из режима: удерживайте{' '}
+              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
+                WAKE ≥ 2 с
+              </code>{' '}
+              или нажмите{' '}
+              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">RST</code>.
             </p>
           </div>
         </div>
@@ -504,10 +507,12 @@ export function SetupGuideView({
           <div className="mt-3 space-y-2 border-t border-line/60 pt-3 leading-relaxed">
             <p>
               Отформатируйте microSD в <strong className="text-ink">FAT32</strong> и вставьте в
-              Capsule. Для Download Mode зажмите{' '}
+              Capsule. Обычно <code className="font-mono text-ink">idf.py flash</code> переводит
+              устройство в режим прошивки автоматически по USB-C. Если USB-автопереход не сработал,
+              для ручного Download Mode откройте корпус, зажмите внутреннюю кнопку{' '}
               <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">G0</code> на
-              выключенном устройстве, подключите USB-C и отпустите кнопку. Перед первой прошивкой
-              снимите 8 МБ бэкап заводской флеш-памяти.
+              модуле Stamp-S3A, подключите USB-C и отпустите кнопку. Перед первой прошивкой снимите
+              8 МБ бэкап заводской флеш-памяти.
             </p>
             <div className="flex items-center justify-between gap-2 rounded-[12px] bg-subtle px-3 py-2">
               <code className="font-mono text-xs font-semibold text-ink">idf.py flash</code>
@@ -565,12 +570,11 @@ export function SetupGuideView({
               </h3>
             </div>
             <p className="mt-2.5 text-xs leading-relaxed text-ink-secondary">
-              Удержание{' '}
-              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
-                WAKE + G0
-              </code>{' '}
-              на 5 секунд делает <strong className="text-ink">только перезагрузку</strong>. Карта
-              microSD, настройки и записи при этом не стираются.
+              Нажатие{' '}
+              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">RST</code>{' '}
+              делает <strong className="text-ink">только перезагрузку</strong> на USB или мгновенное
+              выключение на батарее. Карта microSD, записи и{' '}
+              <code className="font-mono text-ink">config.json</code> при этом не стираются.
             </p>
           </div>
 
@@ -585,7 +589,7 @@ export function SetupGuideView({
             <p className="mt-2.5 text-xs leading-relaxed text-ink-secondary">
               На Capsule нет постоянной BLE-привязки к одному телефону. Достаточно открыть окно{' '}
               <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
-                2× клик G0
+                2× клик WAKE
               </code>{' '}
               и подключиться новым телефоном — URL и токен прилетят сами.
             </p>
@@ -603,7 +607,9 @@ export function SetupGuideView({
             </div>
             <p className="mt-2.5 text-xs leading-relaxed text-ink-secondary">
               Откройте microSD через USB-флешку (
-              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">G0 ≥ 2 с</code>
+              <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
+                4× клик WAKE
+              </code>
               ) и удалите{' '}
               <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-ink">
                 /config/config.json
@@ -651,10 +657,10 @@ export function SetupGuideView({
         <section className="rounded-[28px] bg-subtle p-5 sm:p-6">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-ink">Кнопки WAKE и G0</h2>
+              <h2 className="text-base font-semibold text-ink">Кнопки WAKE и RST</h2>
               <p className="mt-0.5 text-xs text-ink-secondary">
-                <code className="font-mono">WAKE</code> сверху корпуса ·{' '}
-                <code className="font-mono">G0</code> на модуле Stamp-S3A
+                Снаружи корпуса доступны <code className="font-mono">WAKE</code> (все жесты) и{' '}
+                <code className="font-mono">RST</code> (перезагрузка / выключение)
               </p>
             </div>
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent-soft text-accent">
