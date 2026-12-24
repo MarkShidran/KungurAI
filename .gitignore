@@ -1,0 +1,53 @@
+# Secrets & runtime data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+config.json
+firmware_backup/
+cloud/data/
+cloud/exports/
+cloud/downloads/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / Web
+cloud/web/node_modules/
+cloud/web/dist/
+.vite/
+
+# ESP-IDF
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+*.bin
+*.elf
+*.map
+
+# Android
+android_sync/local.properties
+android_sync/.gradle/
+android_sync/**/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / IDE
+.DS_Store
+*.swp
+.idea/
+.vscode/

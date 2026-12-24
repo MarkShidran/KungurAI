@@ -1,0 +1,6 @@
+idf_component_register(SRCS "config_store.c" INCLUDE_DIRS "." REQUIRES json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_DIR}/config/config.example.json")
+file(READ "${PROJECT_DIR}/config/config.example.json" template HEX)
+string(REGEX REPLACE "(..)" "0x\\1," template "${template}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config_template.h" "static const char config_template[] = {${template}0};\n")
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

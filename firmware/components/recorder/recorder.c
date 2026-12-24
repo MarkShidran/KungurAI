@@ -1,0 +1,207 @@
+#include "recorder.h"
+#include "capsule_bsp.h"
+#include "config_store.h"
+#include "notes_store.h"
+#include "note_logic.h"
+#include "driver/i2s_pdm.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/stream_buffer.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define TEMP_WAV RECORDINGS "/.tmp_rec.wav"
+#define STREAM_BYTES (64 * 1024)
+static struct {
+    FILE *file;
+    i2s_chan_handle_t mic;
+    StreamBufferHandle_t stream;
+    SemaphoreHandle_t joined;
+    uint8_t *storage;
+    uint32_t limit, captured, written;
+    time_t started;
+    unsigned rms_frames;
+    atomic_bool end, failed, dma_overrun;
+} rec;
+
+static bool on_dma_overrun(i2s_chan_handle_t channel, i2s_event_data_t *event, void *arg)
+{
+    (void)channel;
+    (void)event;
+    (void)arg;
+    atomic_store_explicit(&rec.dma_overrun, true, memory_order_relaxed);
+    return false;
+}
+
+static void writer(void *unused)
+{
+    (void)unused;
+    uint8_t pcm[4096];
+    for (;;) {
+        bool end = rec.end;
+        size_t n = xStreamBufferReceive(rec.stream, pcm, sizeof(pcm), pdMS_TO_TICKS(40));
+        if (!n && end) break;
+        if (!rec.failed && n) {
+            if (fwrite(pcm, 1, n, rec.file) == n) rec.written += n;
+            else rec.failed = true;
+        }
+    }
+    xSemaphoreGive(rec.joined);
+    vTaskDelete(NULL);
+}
+
+static bool allocate_name(char name[NOTE_NAME_CAP])
+{
+    char path[NOTE_PATH_CAP];
+    struct stat st;
+    if (rec.started >= CLOCK_VALID_FROM && rec.started < CLOCK_VALID_UNTIL) {
+        struct tm tm;
+        gmtime_r(&rec.started, &tm);
+        if (strftime(name, NOTE_NAME_CAP, "%Y%m%d_%H%M%S_NOTE.wav", &tm) &&
+            notes_path(path, RECORDINGS, name) && stat(path, &st) != 0) return true;
+    }
+    nvs_handle_t nvs;
+    if (nvs_open("kungur", NVS_READWRITE, &nvs) != ESP_OK) return false;
+    uint32_t next = 0;
+    esp_err_t err = nvs_get_u32(nvs, "rec_seq", &next);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) {
+        do {
+            snprintf(name, NOTE_NAME_CAP, "rec%06lu_NOTE.wav", (unsigned long)++next);
+            if (!notes_path(path, RECORDINGS, name)) {
+                err = ESP_FAIL;
+                break;
+            }
+        } while (stat(path, &st) == 0);
+        if (err == ESP_OK) err = nvs_set_u32(nvs, "rec_seq", next);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return err == ESP_OK;
+}
+
+static void cleanup(void)
+{
+    if (rec.stream) vStreamBufferDelete(rec.stream);
+    if (rec.joined) vSemaphoreDelete(rec.joined);
+    free(rec.storage);
+    rec.stream = NULL;
+    rec.joined = NULL;
+    rec.storage = NULL;
+}
+
+bool recorder_start(unsigned minutes)
+{
+    rec.limit = minutes * 60 * PCM_BYTES_PER_SEC;
+    uint64_t free_bytes = 0;
+    if (!capsule_sd_free(&free_bytes)) return false;
+    while (free_bytes < rec.limit + 8192u && notes_remove_oldest_confirmed(RECORDINGS)) {
+        if (!capsule_sd_free(&free_bytes)) return false;
+    }
+    if (free_bytes < PCM_BYTES_PER_SEC + 8192u) return false;
+    if (free_bytes < rec.limit + 8192u) rec.limit = (free_bytes - 8192u) & ~1u;
+
+    rec.captured = rec.written = rec.rms_frames = 0;
+    rec.started = time(NULL);
+    rec.end = rec.failed = rec.dma_overrun = false;
+    rec.file = fopen(TEMP_WAV, "wb");
+    if (!rec.file) return false;
+    uint8_t header[WAV_HEADER_BYTES];
+    wav_header(header, 0);
+    if (fwrite(header, 1, sizeof(header), rec.file) != sizeof(header)) goto fail;
+
+    static StaticStreamBuffer_t stream_control;
+    rec.storage = heap_caps_malloc(STREAM_BYTES + 1, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!rec.storage) goto fail;
+    rec.stream = xStreamBufferCreateStatic(STREAM_BYTES + 1, 2048, rec.storage, &stream_control);
+    rec.joined = xSemaphoreCreateBinary();
+    if (!rec.stream || !rec.joined) goto fail;
+
+    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    channel.dma_desc_num = 8;
+    channel.dma_frame_num = 256;
+    i2s_pdm_rx_config_t pdm = {
+        .clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(16000),
+        .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {.clk = 40, .din = 41},
+    };
+    pdm.slot_cfg.slot_mask = I2S_PDM_SLOT_RIGHT;
+    const i2s_event_callbacks_t callbacks = {.on_recv_q_ovf = on_dma_overrun};
+    if (i2s_new_channel(&channel, NULL, &rec.mic) != ESP_OK ||
+        i2s_channel_init_pdm_rx_mode(rec.mic, &pdm) != ESP_OK ||
+        i2s_channel_register_event_callback(rec.mic, &callbacks, NULL) != ESP_OK ||
+        i2s_channel_enable(rec.mic) != ESP_OK) goto fail;
+    if (xTaskCreate(writer, "wav_writer", 6144, NULL, 4, NULL) == pdPASS) return true;
+    i2s_channel_disable(rec.mic);
+
+fail:
+    if (rec.mic) i2s_del_channel(rec.mic);
+    rec.mic = NULL;
+    fclose(rec.file);
+    unlink(TEMP_WAV);
+    cleanup();
+    return false;
+}
+
+static rec_result_t finish(void)
+{
+    if (i2s_channel_disable(rec.mic) != ESP_OK || i2s_del_channel(rec.mic) != ESP_OK)
+        capsule_reboot();
+    if (rec.dma_overrun) rec.failed = true;
+    rec.mic = NULL;
+    rec.end = true;
+    xSemaphoreTake(rec.joined, portMAX_DELAY);
+    cleanup();
+
+    bool ok = !rec.failed && rec.captured == rec.written;
+    bool short_note = rec.written < PCM_BYTES_PER_SEC;
+    if (ok && !short_note) {
+        uint8_t header[WAV_HEADER_BYTES];
+        wav_header(header, rec.written);
+        ok = fseek(rec.file, 0, SEEK_SET) == 0 &&
+             fwrite(header, 1, sizeof(header), rec.file) == sizeof(header);
+    }
+    if (!short_note && ok) ok = durable_close(rec.file);
+    else if (fclose(rec.file) != 0) ok = false;
+
+    if (!ok || short_note) {
+        unlink(TEMP_WAV);
+        return ok ? REC_SHORT : REC_FAILED;
+    }
+
+    char name[NOTE_NAME_CAP], path[NOTE_PATH_CAP];
+    if (!allocate_name(name) || !notes_path(path, RECORDINGS, name) || rename(TEMP_WAV, path) != 0) {
+        unlink(TEMP_WAV);
+        return REC_FAILED;
+    }
+    return notes_receipt(RECORDINGS, name, 0, 0) ? REC_SAVED : REC_FAILED;
+}
+
+rec_result_t recorder_step(bool stop)
+{
+    if (stop || rec.failed || rec.dma_overrun) return finish();
+    int16_t pcm[320];
+    size_t read = 0;
+    size_t want = rec.limit - rec.captured;
+    if (want > sizeof(pcm)) want = sizeof(pcm);
+    esp_err_t err = i2s_channel_read(rec.mic, pcm, want, &read, 25);
+    if ((err != ESP_OK && err != ESP_ERR_TIMEOUT) || read % 2) rec.failed = true;
+    if (!rec.failed && read) {
+        if (rec.rms_frames < 4) {
+            uint64_t sum = 0;
+            for (size_t i = 0; i < read / 2; i++) sum += (int32_t)pcm[i] * pcm[i];
+            ESP_LOGI("recorder", "PDM frame %u RMS %.1f", ++rec.rms_frames, sqrt((double)sum / (read / 2)));
+        }
+        if (xStreamBufferSpacesAvailable(rec.stream) < read ||
+            xStreamBufferSend(rec.stream, pcm, read, 0) != read) rec.failed = true;
+        else rec.captured += read;
+    }
+    return rec.failed || rec.captured == rec.limit ? finish() : REC_MORE;
+}

@@ -1,0 +1,38 @@
+x-cloud: &cloud
+  image: kungur-cloud:local
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    KUNGUR_DATA_DIR: /data
+    KUNGUR_APK_PATH: "${KUNGUR_APK_PATH:-}"
+    KUNGUR_APK_VERSION: "${KUNGUR_APK_VERSION:-}"
+    KUNGUR_EMBEDDED_WORKER: "false"
+  volumes:
+    - ./data:/data
+    - ./exports:/data/exports
+    # Optional Android APK for the Web UI
+    - ./downloads:/data/downloads:ro
+services:
+  api:
+    build:
+      context: .
+      args:
+        LOCAL_ASR: ${LOCAL_ASR:-false}
+    <<: *cloud
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+  worker:
+    pull_policy: never
+    <<: *cloud
+    command: ["python", "-m", "kungur_cloud.worker"]
+    depends_on:
+      api:
+        condition: service_healthy

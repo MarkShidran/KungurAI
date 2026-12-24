@@ -1,0 +1,14 @@
+{
+  "wifi": [
+    {"ssid": "YOUR_2_4_GHZ_WIFI", "password": "YOUR_PASSWORD"}
+  ],
+  "server_url": "",
+  "api_key": "",
+  "tz_offset_min": 180,
+  "max_note_minutes": 15,
+  "sound": true,
+  "led_brightness": 40,
+  "sync_after_record": true,
+  "sync_hours": [],
+  "ble_enabled": true
+}

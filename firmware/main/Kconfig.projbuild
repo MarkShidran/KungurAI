@@ -1,0 +1,6 @@
+config KUNGUR_ENABLE_BLE
+    bool "KungurAI encrypted BLE sync"
+    default y
+    select BT_ENABLED
+    help
+        Enable the NimBLE peripheral and the encrypted phone sync protocol.
