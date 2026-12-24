@@ -10,12 +10,14 @@
 #include "note_logic.h"
 #include "cJSON.h"
 #include "esp_crc.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
+#include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -24,6 +26,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+void ble_store_config_init(void);
+
+static const char *TAG = "ble";
 
 #define UUID(id) BLE_UUID128_INIT(0x42,0x1d,0x0b,0x8e,0x6f,0x3c,0x2a,0x9d,0x8e,0x4b,0x1f,0x5e,id,0x00,0xc1,0xa7)
 
@@ -59,6 +65,7 @@ static int control_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ct
 {
     (void)attr;
     (void)arg;
+    if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
     command_t cmd = {.conn = conn, .gen = generation};
     if (stopping || !current(&cmd)) return BLE_ATT_ERR_INSUFFICIENT_ENC;
     uint16_t n = OS_MBUF_PKTLEN(ctx->om);
@@ -70,12 +77,21 @@ static int control_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ct
     return xQueueSend(commands, &cmd, 0) == pdTRUE ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
+static int data_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctx, void *arg)
+{
+    (void)conn;
+    (void)attr;
+    (void)ctx;
+    (void)arg;
+    return 0;
+}
+
 static const struct ble_gatt_svc_def services[] = {
     {.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &service_uuid.u,
      .characteristics = (struct ble_gatt_chr_def[]) {
         {.uuid = &control_uuid.u, .access_cb = control_write, .val_handle = &control_handle,
          .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_NOTIFY},
-        {.uuid = &data_uuid.u, .access_cb = control_write, .val_handle = &data_handle,
+        {.uuid = &data_uuid.u, .access_cb = data_access, .val_handle = &data_handle,
          .flags = BLE_GATT_CHR_F_NOTIFY},
         {0},
     }},
@@ -85,17 +101,54 @@ static const struct ble_gatt_svc_def services[] = {
 static int gap_event(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
-    if (event->type == BLE_GAP_EVENT_CONNECT) {
-        if (event->connect.status) peer_drained = true;
-        else {
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status) {
+            ESP_LOGW(TAG, "connect failed status=%d", event->connect.status);
+            peer_drained = true;
+        } else {
+            uint16_t conn = event->connect.conn_handle;
             generation++;
-            ble_gap_security_initiate(event->connect.conn_handle);
+            touch_window();
+            ESP_LOGI(TAG, "connected handle=%u", conn);
+            ble_gap_set_prefered_le_phy(conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK,
+                                        BLE_GAP_LE_PHY_CODED_ANY);
+            ble_gap_set_data_len(conn, 251, 2120);
+            struct ble_gap_upd_params up = {.itvl_min = 6, .itvl_max = 12, .latency = 0,
+                                            .supervision_timeout = 500};
+            ble_gap_update_params(conn, &up);
         }
-    } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+        break;
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
         generation++;
         peer_drained = true;
-    } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE && event->enc_change.status) {
-        ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        break;
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
+            ESP_LOGI(TAG, "enc_change status=%d enc=%u bonded=%u",
+                     event->enc_change.status, desc.sec_state.encrypted, desc.sec_state.bonded);
+        } else {
+            ESP_LOGI(TAG, "enc_change status=%d", event->enc_change.status);
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0)
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+        ESP_LOGI(TAG, "repeat_pairing: clearing stale bond");
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        if (!stopping && within_window()) peer_drained = true;
+        break;
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "MTU=%u", event->mtu.value);
+        break;
+    default:
+        break;
     }
     return 0;
 }
@@ -109,14 +162,39 @@ static bool advertise(void)
     struct ble_hs_adv_fields response = {.name = (const uint8_t *)name, .name_len = sizeof(name) - 1,
                                          .name_is_complete = 1};
     struct ble_gap_adv_params params = {.conn_mode = BLE_GAP_CONN_MODE_UND,
-                                        .disc_mode = BLE_GAP_DISC_MODE_GEN};
-    return !ble_gap_adv_set_fields(&adv) && !ble_gap_adv_rsp_set_fields(&response) &&
-           !ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+                                        .disc_mode = BLE_GAP_DISC_MODE_GEN,
+                                        .itvl_min = BLE_GAP_ADV_ITVL_MS(100),
+                                        .itvl_max = BLE_GAP_ADV_ITVL_MS(150)};
+    int rc = ble_gap_adv_set_fields(&adv);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "adv set_fields failed rc=%d", rc);
+        return false;
+    }
+    rc = ble_gap_adv_rsp_set_fields(&response);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "adv rsp_set_fields failed rc=%d", rc);
+        return false;
+    }
+    rc = ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGE(TAG, "adv start failed rc=%d", rc);
+        return false;
+    }
+    ESP_LOGI(TAG, "advertising KungurAI");
+    return true;
 }
 
 static void on_sync(void)
 {
-    if (!ble_hs_id_infer_auto(0, &address_type)) synced = true;
+    int rc = ble_hs_util_ensure_addr(0);
+    if (rc == 0) rc = ble_hs_id_infer_auto(0, &address_type);
+    if (rc == 0) synced = true;
+    else ESP_LOGE(TAG, "on_sync failed rc=%d", rc);
+}
+
+static void on_reset(int reason)
+{
+    ESP_LOGW(TAG, "host reset reason=%d", reason);
 }
 
 static void host_task(void *arg)
@@ -255,6 +333,7 @@ static bool dispatch(command_t *cmd, const device_config_t *cfg)
     char *name = strtok_r(NULL, " ", &cursor);
     char *number = strtok_r(NULL, " ", &cursor);
     if (!verb || strtok_r(NULL, " ", &cursor)) goto bad;
+    ESP_LOGI(TAG, "cmd=%s", verb);
     if (!name && !strcmp(verb, "HELLO")) hello(cmd, cfg);
     else if (!name && !strcmp(verb, "LIST")) {
         list_ctx_t ctx = {.cmd = cmd};
@@ -306,14 +385,21 @@ bool ble_link_run(const device_config_t *cfg, const atomic_bool *cancel)
     bool ok = false;
     if (initialized) {
         ble_hs_cfg.sync_cb = on_sync;
+        ble_hs_cfg.reset_cb = on_reset;
+        ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
         ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
+        ble_hs_cfg.sm_bonding = 1;
+        ble_hs_cfg.sm_mitm = 0;
         ble_hs_cfg.sm_sc = 1;
-        ble_hs_cfg.sm_bonding = 0;
+        ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+        ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
         ble_svc_gap_init();
         ble_svc_gatt_init();
         ble_att_set_preferred_mtu(247);
-        bool host_started = !ble_gatts_count_cfg(services) && !ble_gatts_add_svcs(services) &&
-            !ble_svc_gap_device_name_set("KungurAI") &&
+        bool host_ready = !ble_gatts_count_cfg(services) && !ble_gatts_add_svcs(services) &&
+            !ble_svc_gap_device_name_set("KungurAI");
+        if (host_ready) ble_store_config_init();
+        bool host_started = host_ready &&
             xTaskCreate(host_task, "nimble_host", 5120, NULL, 5, NULL) == pdPASS;
         if (host_started) {
             int64_t ready_by = esp_timer_get_time() + 5000000;
@@ -337,6 +423,7 @@ bool ble_link_run(const device_config_t *cfg, const atomic_bool *cancel)
     }
     if (commands) vQueueDelete(commands);
     if (joined) vSemaphoreDelete(joined);
+    ESP_LOGI(TAG, "ble_link_run done ok=%d", ok);
     return ok;
 }
 #else

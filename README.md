@@ -55,7 +55,7 @@ idf.py -p /dev/cu.usbmodemXXXX flash monitor
 rm -f sdkconfig && idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.no_ble" set-target esp32s3 && idf.py build
 ```
 
-> **Модель угроз BLE (`v0.1.0`):** двойной клик `WAKE` открывает 90-секундное окно сопряжения LE Secure Connections Just Works (без экрана/PIN и без постоянного bonding) — открытое окно означает доверие любому устройству рядом (оно может получить `server_url` / `api_key` из `HELLO` и записи). При потере Capsule отзовите токен в разделе «Устройства».
+> **Модель угроз BLE (`v0.1.0`):** двойной клик `WAKE` открывает 90-секундное окно сопряжения LE Secure Connections Just Works (без экрана/PIN, с постоянным bonding в NVS до 3 устройств) — открытое окно означает доверие любому устройству рядом (оно может получить `server_url` / `api_key` из `HELLO` и записи). При потере Capsule отзовите токен в разделе «Устройства».
 
 #### Краткая шпаргалка по кнопкам и индикации
 
