@@ -31,6 +31,8 @@ static uint32_t last_activity, last_led, last_battery, error_since, cancelled_at
 static bool show_error, recover_after_record;
 static atomic_bool job_done, job_cancel;
 static bool job_result;
+static bool ble_auto_mode, ble_interrupt_for_rec, auto_ble_armed, defer_sync;
+static uint32_t ble_search_ms, record_saved_ms;
 
 static uint32_t millis(void) { return esp_timer_get_time() / 1000; }
 
@@ -58,7 +60,8 @@ static void save_failures(void)
 static void sync_job(void *arg)
 {
     mode_t_note job = (mode_t_note)(uintptr_t)arg;
-    job_result = job == WIFI ? sync_engine_run(&cfg, &job_cancel) : ble_link_run(&cfg, &job_cancel);
+    job_result = job == WIFI ? sync_engine_run(&cfg, &job_cancel)
+                             : ble_link_run(&cfg, &job_cancel, ble_auto_mode, ble_search_ms);
     job_done = true;
     vTaskDelete(NULL);
 }
@@ -67,6 +70,8 @@ static bool configured(void)
 {
     return network_ready && cfg.wifi_count && cfg.server_url[0] && cfg.api_key[0];
 }
+
+static bool poll_usb_auto_ble;
 
 static action_t poll_usb_cmd(void)
 {
@@ -78,6 +83,10 @@ static action_t poll_usb_cmd(void)
         if (buf[i] == 'M') return ENTER_MSC;
         if (buf[i] == 'W') return SYNC_WIFI;
         if (buf[i] == 'B') return START_BLE;
+        if (buf[i] == 'A') {
+            poll_usb_auto_ble = true;
+            return NONE;
+        }
         if (buf[i] == 'T') return START_HANDS_FREE;
         if (buf[i] == 'S') {
             ESP_LOGI("kungur", "Status: sd=%d cfg=%d rtc=%d pending=%u wifi=%u bat=%dmV heap=%u",
@@ -110,7 +119,7 @@ static void begin_job(mode_t_note job)
         capsule_tone(TONE_SYNC, cfg.sound);
         return;
     }
-    if (job == BLE) capsule_tone(TONE_BLE, cfg.sound);
+    if (job == BLE && !ble_auto_mode) capsule_tone(TONE_BLE, cfg.sound);
     job_done = job_cancel = false;
     ESP_LOGI("kungur", "Mode %d internal heap %u, largest block %u", job,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
@@ -118,6 +127,15 @@ static void begin_job(mode_t_note job)
     if (xTaskCreate(sync_job, "sync", 10240, (void *)(uintptr_t)job, 4, NULL) == pdPASS)
         mode = job;
     else error_signal();
+}
+
+static void begin_ble_job(bool auto_mode, uint32_t timeout_ms)
+{
+    ble_auto_mode = auto_mode;
+    ble_search_ms = timeout_ms;
+    ble_interrupt_for_rec = false;
+    begin_job(BLE);
+    if (mode != BLE) ble_auto_mode = false;
 }
 
 static void begin_recording(mode_t_note recording)
@@ -173,28 +191,86 @@ static void record_step(action_t action)
     if (result == REC_FAILED || !sd_ok) error_signal();
     if (result != REC_SAVED || !sd_ok) return;
     capsule_tone(previous == PTT ? TONE_PTT_STOP : TONE_HANDS_FREE_STOP, cfg.sound);
-    if (cfg.sync_after_record && configured()) begin_job(WIFI);
+    defer_sync = false;
+    record_saved_ms = millis();
+    auto_ble_armed = cfg.sync_after_record && cfg.ble_enabled;
+    if (cfg.sync_after_record) {
+        if (configured()) {
+            begin_job(WIFI);
+        } else if (cfg.ble_enabled) {
+            auto_ble_armed = false;
+            begin_ble_job(true, 120000);
+        }
+    }
 }
 
 static void job_step(action_t action)
 {
     if (action == REBOOT && !job_cancel) {
         cancelled_at = millis();
+        ble_interrupt_for_rec = false;
+        job_cancel = true;
+    } else if (mode == BLE && ble_auto_mode && !job_cancel &&
+               buttons.wake.stable && !buttons.g0.stable) {
+        cancelled_at = millis();
+        ble_interrupt_for_rec = true;
         job_cancel = true;
     }
     if (!job_done) {
         if (job_cancel && millis() - cancelled_at >= 15000) capsule_reboot();
         return;
     }
-    if (job_cancel) capsule_reboot();
+    if (job_cancel && !ble_interrupt_for_rec) capsule_reboot();
     refresh_pending();
-    if (mode == WIFI) {
-        if (!pending) failures = 0;
-        else if (failures < 5) failures++;
+    mode_t_note finished = mode;
+    bool was_auto_ble = finished == BLE && ble_auto_mode;
+    bool resume_rec = ble_interrupt_for_rec;
+    ble_auto_mode = false;
+    ble_interrupt_for_rec = false;
+    if (finished == WIFI) {
+        if (!pending) {
+            failures = 0;
+            auto_ble_armed = false;
+            defer_sync = false;
+        } else {
+            if (failures < 5) failures++;
+        }
         save_failures();
+        if (pending && auto_ble_armed && cfg.ble_enabled) {
+            auto_ble_armed = false;
+            uint32_t elapsed = millis() - record_saved_ms;
+            if (elapsed < 120000) {
+                uint32_t left = 120000 - elapsed;
+                ESP_LOGI("kungur", "Wi-Fi failed; auto BLE fallback (%u ms left)", (unsigned)left);
+                mode = IDLE;
+                last_activity = millis();
+                begin_ble_job(true, left);
+                return;
+            }
+            defer_sync = true;
+        }
     }
     mode = IDLE;
     last_activity = millis();
+    if (resume_rec) {
+        defer_sync = true;
+        begin_recording(capsule_wake() ? PTT : HANDS_FREE);
+        return;
+    }
+    if (was_auto_ble) {
+        defer_sync = true;
+        if (job_result) {
+            failures = 0;
+            save_failures();
+            capsule_tone(TONE_SYNC, cfg.sound);
+        }
+        return;
+    }
+    if (finished == BLE && job_result) {
+        failures = 0;
+        save_failures();
+        defer_sync = true;
+    }
     if (job_result) capsule_tone(TONE_SYNC, cfg.sound);
     else error_signal();
 }
@@ -205,9 +281,23 @@ static void idle_step(action_t action, uint32_t now)
     if (action == REBOOT) capsule_reboot();
     if (action == START_PTT) begin_recording(PTT);
     if (action == START_HANDS_FREE) begin_recording(HANDS_FREE);
-    if (action == SYNC_WIFI) begin_job(WIFI);
+    if (action == SYNC_WIFI) {
+        defer_sync = false;
+        auto_ble_armed = false;
+        begin_job(WIFI);
+    }
 #if CONFIG_KUNGUR_ENABLE_BLE
-    if (action == START_BLE && cfg.ble_enabled) begin_job(BLE);
+    if (action == START_BLE && cfg.ble_enabled) {
+        defer_sync = false;
+        auto_ble_armed = false;
+        begin_ble_job(false, 90000);
+    }
+    if (poll_usb_auto_ble) {
+        poll_usb_auto_ble = false;
+        if (cfg.ble_enabled) begin_ble_job(true, 120000);
+    }
+#else
+    poll_usb_auto_ble = false;
 #endif
     if (action == ENTER_MSC) {
         capsule_tone(TONE_MSC, cfg.sound);
@@ -222,7 +312,7 @@ static void idle_step(action_t action, uint32_t now)
         last_activity = millis();
         return;
     }
-    if (pending && configured() && !capsule_wake() && !capsule_g0()) {
+    if (pending && configured() && !defer_sync && !capsule_wake() && !capsule_g0()) {
         time_t epoch = time(NULL);
         int64_t hour = ((int64_t)epoch + cfg.tz_offset_min * 60) / 3600;
         bool scheduled = false;
@@ -243,7 +333,9 @@ static void idle_step(action_t action, uint32_t now)
     }
     if (now - last_activity >= 45000) {
         // After the first failed session use the first delay, then advance across boots.
-        unsigned delay = pending ? retry_minutes(failures ? failures - 1 : 0) : 0;
+        unsigned delay = (pending && configured() && !defer_sync)
+                             ? retry_minutes(failures ? failures - 1 : 0)
+                             : 0;
         if (!delay || (rtc_ok && capsule_schedule(delay))) {
             capsule_power_off();
             // USB-only power without SOF can keep the MCU alive. Restore HOLD if still running.
